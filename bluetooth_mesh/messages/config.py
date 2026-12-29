@@ -29,6 +29,7 @@ from construct import (
     BitsInteger,
     BitStruct,
     Bytes,
+    Container,
     Embedded,
     ExprValidator,
     Flag,
@@ -41,12 +42,18 @@ from construct import (
     Rebuild,
     Select,
     Struct,
+    Terminated,
     len_,
     obj_,
     this,
 )
 
-from bluetooth_mesh.messages.util import BitList, EmbeddedBitStruct, EnumAdapter
+from bluetooth_mesh.messages.util import (
+    AliasedContainer,
+    BitList,
+    EmbeddedBitStruct,
+    EnumAdapter,
+)
 from bluetooth_mesh.messages.util import EnumSwitch as Switch
 from bluetooth_mesh.messages.util import (
     LogAdapter,
@@ -724,7 +731,9 @@ ConfigBeaconStatus = ConfigBeaconSet
 class CompositionDataPage(enum.IntEnum):
     ZERO = 0
     FIRST = 1
+    ONE_HUNDRED_AND_TWENTY_EIGHT = 128
     TWO_HUNDRED_AND_FIFTY_FIFTH = 255
+
 
 CompositionDataPageAdapter = EnumAdapter(Int8ul, CompositionDataPage)
 
@@ -737,13 +746,50 @@ ConfigCompositionData = Switch(
     {
         CompositionDataPage.ZERO: CompositionData,
         CompositionDataPage.FIRST: GreedyBytes,
+        CompositionDataPage.ONE_HUNDRED_AND_TWENTY_EIGHT: CompositionData,
         CompositionDataPage.TWO_HUNDRED_AND_FIFTY_FIFTH: GreedyBytes,
-    }
+    },
+    default=Select(Struct(Embedded(CompositionData), Terminated), GreedyBytes),
 )
 
-ConfigCompositionDataStatus = SwitchStruct(
-    "page" / CompositionDataPageAdapter,
-    "data" / ConfigCompositionData,
+
+class _ConfigCompositionDataStatusAdapter(Adapter):
+    """Preserve SwitchStruct aliases for known pages while accepting any uint8 page."""
+
+    def _decode(self, obj, context, path):
+        raw_page = obj["page"]
+        data = obj["data"]
+        try:
+            page = CompositionDataPage(raw_page)
+        except ValueError:
+            return Container({"page": raw_page, "data": data})
+
+        class _Container(AliasedContainer):
+            ORIGINAL = "data"
+            ALIAS = page.name.lower()
+
+        return _Container({"page": page, page.name.lower(): data})
+
+    def _encode(self, obj, context, path):
+        raw_page = obj["page"]
+        try:
+            page = CompositionDataPage(raw_page)
+            alias = page.name.lower()
+        except ValueError:
+            alias = None
+
+        if alias is not None and alias in obj:
+            data = obj[alias]
+        else:
+            data = obj["data"]
+        return Container({"page": int(raw_page), "data": data})
+
+
+ConfigCompositionDataStatus = _ConfigCompositionDataStatusAdapter(
+    Struct(
+        "page" / Int8ul,
+        "data" / ConfigCompositionData,
+    )
 )
 
 ConfigDefaultTTLGet = Struct()

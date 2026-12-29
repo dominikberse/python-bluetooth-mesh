@@ -271,9 +271,7 @@ class ConfigClient(Model):
             ),
             status=dict(
                 opcode=ConfigOpcode.CONFIG_COMPOSITION_DATA_STATUS,
-                params=dict(
-                    page=0,
-                ),
+                params=dict(),
             ),
             send_interval=send_interval,
             progress_callback=progress_callback,
