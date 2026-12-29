@@ -1124,3 +1124,41 @@ def test_invalid_retransmit(message, encoded, decoded):
     _decoded = deepcopy(decoded)
     with pytest.raises(AttributeError):
         message.build(obj=_decoded)
+
+
+SENGLED_PAGE0_BODY_HEX = (
+    "b4080800030069000700"
+    "0000140400000200030000120112001002100410061007100312041206120712001301130313041307130813"
+    "710100fe710100ff7101040071010000"
+    "0000020002100613"
+    "0000020002100a13"
+    "0000020002100b13"
+)
+
+
+@pytest.mark.parametrize("page_byte", [0x00, 0x80, 0x82, 0xA8, 0x24])
+def test_composition_data_status_accepts_non_zero_and_varying_pages(page_byte):
+    raw = bytes([page_byte]) + bytes.fromhex(SENGLED_PAGE0_BODY_HEX)
+    parsed = ConfigCompositionDataStatus.parse(raw)
+    assert int(parsed["page"]) == page_byte
+    comp = parsed["data"]
+    assert comp["cid"] == 0x08B4
+    assert comp["pid"] == 0x0008
+    assert comp["vid"] == 0x0003
+    assert comp["crpl"] == 105
+    assert len(comp["elements"]) == 4
+    if page_byte == 0x00:
+        assert parsed["zero"]["cid"] == 0x08B4
+    if page_byte == 0x80:
+        assert parsed["one_hundred_and_twenty_eight"]["cid"] == 0x08B4
+    rebuilt = ConfigCompositionDataStatus.build(parsed)
+    assert rebuilt == raw
+
+
+def test_composition_data_status_unknown_page_non_page0_falls_back_to_bytes():
+    raw = bytes.fromhex("42deadbeef")
+    parsed = ConfigCompositionDataStatus.parse(raw)
+    assert parsed["page"] == 0x42
+    assert parsed["data"] == bytes.fromhex("deadbeef")
+    assert ConfigCompositionDataStatus.build(parsed) == raw
+
