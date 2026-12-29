@@ -40,7 +40,10 @@ from bluetooth_mesh.messages.config import (
     StatusCode,
 )
 from bluetooth_mesh.messages.generic.level import GenericLevelOpcode
-from bluetooth_mesh.messages.generic.light.ctl import LightCTLOpcode
+from bluetooth_mesh.messages.generic.light.ctl import (
+    LightCTLOpcode,
+    LightCTLSetupOpcode,
+)
 from bluetooth_mesh.messages.generic.light.lightness import (
     LightLightnessOpcode,
     LightLightnessSetupOpcode,
@@ -86,6 +89,9 @@ __all__ = [
     "SensorClient",
     "LightLightnessClient",
     "LightLightnessServer",
+    "LightCTLServer",
+    "LightCTLSetupServer",
+    "LightCTLTemperatureServer",
     "LightCTLClient",
     "GatewayConfigServer",
     "GatewayConfigClient",
@@ -2051,7 +2057,38 @@ class SensorClient(Model):
 class LightCTLServer(Model):
     MODEL_ID = (None, 0x1303)
     OPCODES = {
-        # TODO
+        LightCTLOpcode.LIGHT_CTL_GET,
+        LightCTLOpcode.LIGHT_CTL_SET,
+        LightCTLOpcode.LIGHT_CTL_SET_UNACKNOWLEDGED,
+        LightCTLOpcode.LIGHT_CTL_STATUS,
+        LightCTLOpcode.LIGHT_CTL_TEMPERATURE_RANGE_GET,
+        LightCTLOpcode.LIGHT_CTL_TEMPERATURE_RANGE_STATUS,
+        LightCTLOpcode.LIGHT_CTL_TEMPERATURE_DEFAULT_GET,
+        LightCTLOpcode.LIGHT_CTL_TEMPERATURE_DEFAULT_STATUS,
+    }
+    PUBLISH = True
+    SUBSCRIBE = True
+
+
+class LightCTLSetupServer(Model):
+    MODEL_ID = (None, 0x1304)
+    OPCODES = {
+        LightCTLSetupOpcode.LIGHT_CTL_SETUP_TEMPERATURE_DEFAULT_SET,
+        LightCTLSetupOpcode.LIGHT_CTL_SETUP_TEMPERATURE_DEFAULT_SET_UNACKNOWLEDGED,
+        LightCTLSetupOpcode.LIGHT_CTL_SETUP_TEMPERATURE_RANGE_SET,
+        LightCTLSetupOpcode.LIGHT_CTL_SETUP_TEMPERATURE_RANGE_SET_UNACKNOWLEDGED,
+    }
+    PUBLISH = False
+    SUBSCRIBE = True
+
+
+class LightCTLTemperatureServer(Model):
+    MODEL_ID = (None, 0x1306)
+    OPCODES = {
+        LightCTLOpcode.LIGHT_CTL_TEMPERATURE_GET,
+        LightCTLOpcode.LIGHT_CTL_TEMPERATURE_SET,
+        LightCTLOpcode.LIGHT_CTL_TEMPERATURE_SET_UNACKNOWLEDGED,
+        LightCTLOpcode.LIGHT_CTL_TEMPERATURE_STATUS,
     }
     PUBLISH = True
     SUBSCRIBE = True
@@ -2081,7 +2118,203 @@ class LightCTLClient(Model):
         nodes: Sequence[int],
         app_index: int,
         *,
-        send_interval: float = 0.1,
+        send_interval: float = 0.5,
+        timeout: Optional[float] = None,
+    ) -> Dict[int, Optional[Any]]:
+        requests = {
+            node: partial(
+                self.send_app,
+                node,
+                app_index=app_index,
+                opcode=LightCTLOpcode.LIGHT_CTL_GET,
+                params=dict(),
+            )
+            for node in nodes
+        }
+
+        status_opcode = LightCTLOpcode.LIGHT_CTL_STATUS
+
+        statuses = {
+            node: self.expect_app(
+                node,
+                app_index=app_index,
+                destination=None,
+                opcode=status_opcode,
+                params=dict(),
+            )
+            for node in nodes
+        }
+
+        results = await self.bulk_query(
+            requests,
+            statuses,
+            send_interval=send_interval,
+            timeout=timeout or max(2.0, len(nodes) * 0.5),
+        )
+
+        return {
+            node: None
+            if isinstance(result, BaseException)
+            else result[status_opcode.name.lower()]
+            for node, result in results.items()
+        }
+
+    async def set_ctl(
+        self,
+        nodes: Sequence[int],
+        app_index: int,
+        *,
+        ctl_temperature: int,
+        ctl_lightness: int,
+        ctl_delta_uv: int = 0,
+        transition_time: Optional[float] = None,
+        delay: float = 0.0,
+        send_interval: float = 0.5,
+        timeout: Optional[float] = None,
+    ) -> Dict[int, Optional[Any]]:
+        def _params():
+            params = dict(
+                ctl_lightness=ctl_lightness,
+                ctl_temperature=ctl_temperature,
+                ctl_delta_uv=ctl_delta_uv,
+                tid=self.tid(),
+            )
+            if transition_time is not None:
+                params["transition_time"] = transition_time
+                params["delay"] = delay
+            return params
+
+        requests = {
+            node: partial(
+                self.send_app,
+                node,
+                app_index=app_index,
+                opcode=LightCTLOpcode.LIGHT_CTL_SET,
+                params=_params(),
+            )
+            for node in nodes
+        }
+
+        status_opcode = LightCTLOpcode.LIGHT_CTL_STATUS
+
+        statuses = {
+            node: self.expect_app(
+                node,
+                app_index=app_index,
+                destination=None,
+                opcode=status_opcode,
+                params=dict(),
+            )
+            for node in nodes
+        }
+
+        results = await self.bulk_query(
+            requests,
+            statuses,
+            send_interval=send_interval,
+            timeout=timeout or max(2.0, len(nodes) * 0.5),
+        )
+
+        return {
+            node: None
+            if isinstance(result, BaseException)
+            else result[status_opcode.name.lower()]
+            for node, result in results.items()
+        }
+
+    async def set_ctl_unack(
+        self,
+        destination: int,
+        app_index: int,
+        ctl_temperature: int,
+        ctl_lightness: int,
+        *,
+        ctl_delta_uv: int = 0,
+        transition_time: Optional[float] = None,
+        delay: float = 0.5,
+        retransmissions: int = 6,
+        send_interval: float = 0.075,
+    ) -> None:
+        tid = self.tid()
+        remaining_delay = delay
+
+        async def request():
+            nonlocal remaining_delay
+            params = dict(
+                ctl_temperature=ctl_temperature,
+                ctl_lightness=ctl_lightness,
+                ctl_delta_uv=ctl_delta_uv,
+                tid=tid,
+            )
+            if transition_time is not None:
+                params["transition_time"] = transition_time
+                params["delay"] = remaining_delay
+            ret = self.send_app(
+                destination,
+                app_index=app_index,
+                opcode=LightCTLOpcode.LIGHT_CTL_SET_UNACKNOWLEDGED,
+                params=params,
+            )
+            remaining_delay = max(0.0, remaining_delay - send_interval)
+
+            return await ret
+
+        await self.repeat(
+            request, retransmissions=retransmissions, send_interval=send_interval
+        )
+
+    async def get_ctl_temperature_range(
+        self,
+        nodes: Sequence[int],
+        app_index: int,
+        *,
+        send_interval: float = 0.5,
+        timeout: Optional[float] = None,
+    ) -> Dict[int, Optional[Any]]:
+        requests = {
+            node: partial(
+                self.send_app,
+                node,
+                app_index=app_index,
+                opcode=LightCTLOpcode.LIGHT_CTL_TEMPERATURE_RANGE_GET,
+                params=dict(),
+            )
+            for node in nodes
+        }
+
+        status_opcode = LightCTLOpcode.LIGHT_CTL_TEMPERATURE_RANGE_STATUS
+
+        statuses = {
+            node: self.expect_app(
+                node,
+                app_index=app_index,
+                destination=None,
+                opcode=status_opcode,
+                params=dict(),
+            )
+            for node in nodes
+        }
+
+        results = await self.bulk_query(
+            requests,
+            statuses,
+            send_interval=send_interval,
+            timeout=timeout or max(2.0, len(nodes) * 0.5),
+        )
+
+        return {
+            node: None
+            if isinstance(result, BaseException)
+            else result[status_opcode.name.lower()]
+            for node, result in results.items()
+        }
+
+    async def get_ctl_temperature(
+        self,
+        nodes: Sequence[int],
+        app_index: int,
+        *,
+        send_interval: float = 0.5,
         timeout: Optional[float] = None,
     ) -> Dict[int, Optional[Any]]:
         requests = {
@@ -2100,7 +2333,7 @@ class LightCTLClient(Model):
         statuses = {
             node: self.expect_app(
                 node,
-                app_index=0,
+                app_index=app_index,
                 destination=None,
                 opcode=status_opcode,
                 params=dict(),
@@ -2112,7 +2345,7 @@ class LightCTLClient(Model):
             requests,
             statuses,
             send_interval=send_interval,
-            timeout=timeout or len(nodes) * 0.5,
+            timeout=timeout or max(2.0, len(nodes) * 0.5),
         )
 
         return {
@@ -2122,24 +2355,36 @@ class LightCTLClient(Model):
             for node, result in results.items()
         }
 
-    async def set_ctl(
+    async def set_ctl_temperature(
         self,
         nodes: Sequence[int],
         app_index: int,
         *,
         ctl_temperature: int,
-        send_interval: float = 0.1,
+        ctl_delta_uv: int = 0,
+        transition_time: Optional[float] = None,
+        delay: float = 0.0,
+        send_interval: float = 0.5,
         timeout: Optional[float] = None,
     ) -> Dict[int, Optional[Any]]:
+        def _params():
+            params = dict(
+                ctl_temperature=ctl_temperature,
+                ctl_delta_uv=ctl_delta_uv,
+                tid=self.tid(),
+            )
+            if transition_time is not None:
+                params["transition_time"] = transition_time
+                params["delay"] = delay
+            return params
+
         requests = {
             node: partial(
                 self.send_app,
                 node,
                 app_index=app_index,
                 opcode=LightCTLOpcode.LIGHT_CTL_TEMPERATURE_SET,
-                params=dict(
-                    ctl_temperature=ctl_temperature, ctl_delta_uv=0, tid=self.tid()
-                ),
+                params=_params(),
             )
             for node in nodes
         }
@@ -2149,7 +2394,7 @@ class LightCTLClient(Model):
         statuses = {
             node: self.expect_app(
                 node,
-                app_index=0,
+                app_index=app_index,
                 destination=None,
                 opcode=status_opcode,
                 params=dict(),
@@ -2161,7 +2406,7 @@ class LightCTLClient(Model):
             requests,
             statuses,
             send_interval=send_interval,
-            timeout=timeout or len(nodes) * 0.5,
+            timeout=timeout or max(2.0, len(nodes) * 0.5),
         )
 
         return {
@@ -2171,13 +2416,14 @@ class LightCTLClient(Model):
             for node, result in results.items()
         }
 
-    async def set_ctl_unack(
+    async def set_ctl_temperature_unack(
         self,
         destination: int,
         app_index: int,
         ctl_temperature: int,
-        ctl_lightness: int,
         *,
+        ctl_delta_uv: int = 0,
+        transition_time: Optional[float] = None,
         delay: float = 0.5,
         retransmissions: int = 6,
         send_interval: float = 0.075,
@@ -2187,16 +2433,19 @@ class LightCTLClient(Model):
 
         async def request():
             nonlocal remaining_delay
+            params = dict(
+                ctl_temperature=ctl_temperature,
+                ctl_delta_uv=ctl_delta_uv,
+                tid=tid,
+            )
+            if transition_time is not None:
+                params["transition_time"] = transition_time
+                params["delay"] = remaining_delay
             ret = self.send_app(
                 destination,
                 app_index=app_index,
-                opcode=LightCTLOpcode.LIGHT_CTL_SET_UNACKNOWLEDGED,
-                params=dict(
-                    ctl_temperature=ctl_temperature, 
-                    ctl_lightness=ctl_lightness,
-                    ctl_delta_uv=0, 
-                    tid=tid,
-                ),
+                opcode=LightCTLOpcode.LIGHT_CTL_TEMPERATURE_SET_UNACKNOWLEDGED,
+                params=params,
             )
             remaining_delay = max(0.0, remaining_delay - send_interval)
 
