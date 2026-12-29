@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +13,12 @@ from bluetooth_mesh.models.models import (
 
 
 def _make_client():
-    element = SimpleNamespace(index=0, address=0x0001, application=SimpleNamespace())
+    element = SimpleNamespace(
+        index=0,
+        address=0x0001,
+        application=SimpleNamespace(),
+        logger=logging.getLogger("test"),
+    )
     client = LightCTLClient(element)
     sent = []
     expected = []
